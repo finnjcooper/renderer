@@ -30,7 +30,11 @@ add_executable(main
         libs/extra/Obj.cpp
         libs/extra/Model.cpp
         libs/extra/CubeMap.cpp
-        libs/webgpu/WebGPURenderer.cpp
+        libs/webgpu/Renderer.cpp
+        libs/webgpu/Rasteriser.cpp
+        libs/webgpu/Raytracer.cpp
+        libs/webgpu/Wireframer.cpp
+        libs/webgpu/Application.cpp
         src/main.cpp
 )
 
@@ -50,10 +54,11 @@ target_compile_options(main
 set_target_properties(main PROPERTIES OUTPUT_NAME "index" SUFFIX ".html")
 
 target_link_options(main PUBLIC
-    "-O3"
+    "-Os"
     "-sALLOW_MEMORY_GROWTH=1"
     "--shell-file=${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
     "--preload-file=${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets"
+    "--preload-file=${CMAKE_CURRENT_SOURCE_DIR}/libs/webgpu/shaders@/shaders"
     "--use-port=emdawnwebgpu"
     "--closure=1"
     "-sASYNCIFY=1"

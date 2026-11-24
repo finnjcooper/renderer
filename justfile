@@ -4,8 +4,8 @@ clean:
 generate:
     emcmake cmake -S . -B build -GNinja
 
-build: generate
+build:
     cmake --build build -j 6
 
-run: build
+run:
     python -m http.server 8000 -d build
