@@ -14,9 +14,15 @@ struct alignas(16) GpuRayTriangle {
     float n1[4];
     float n2[4];
     float faceNormal[4];
+    float uv0[4];
+    float uv1[4];
+    float uv2[4];
     float diffuse[4];
     float specular[4];
     float params[4];
+    float optical[4];
+    uint32_t textureInfo[4];
+    uint32_t normalMapInfo[4];
 };
 
 struct alignas(16) GpuLightSample {
@@ -61,10 +67,16 @@ private:
     wgpu::BindGroup bindGroup;
     wgpu::Buffer triangleBuffer;
     wgpu::Buffer lightBuffer;
+    wgpu::Buffer textureBuffer;
     wgpu::Buffer cameraBuffer;
     uint64_t triangleBufferCapacity = 0;
     uint64_t lightBufferCapacity = 0;
+    uint64_t textureBufferCapacity = 0;
     bool createPipeline();
     void updateBindGroup();
-    void ensureRayBuffers(uint64_t triangleBytes, uint64_t lightBytes);
+    void ensureRayBuffers(
+        uint64_t triangleBytes,
+        uint64_t lightBytes,
+        uint64_t textureBytes
+    );
 };

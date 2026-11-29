@@ -5,7 +5,7 @@ bool Raytracer::createPipeline() {
         return false;
     }
 
-    wgpu::BindGroupLayoutEntry layoutEntries[3]{};
+    wgpu::BindGroupLayoutEntry layoutEntries[4]{};
     layoutEntries[0].binding = 0;
     layoutEntries[0].visibility = wgpu::ShaderStage::Fragment;
     layoutEntries[0].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
@@ -15,9 +15,12 @@ bool Raytracer::createPipeline() {
     layoutEntries[2].binding = 2;
     layoutEntries[2].visibility = wgpu::ShaderStage::Fragment;
     layoutEntries[2].buffer.type = wgpu::BufferBindingType::Uniform;
+    layoutEntries[3].binding = 3;
+    layoutEntries[3].visibility = wgpu::ShaderStage::Fragment;
+    layoutEntries[3].buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
 
     wgpu::BindGroupLayoutDescriptor bindGroupLayoutDescriptor{};
-    bindGroupLayoutDescriptor.entryCount = 3;
+    bindGroupLayoutDescriptor.entryCount = 4;
     bindGroupLayoutDescriptor.entries = layoutEntries;
     bindGroupLayout =
         device.CreateBindGroupLayout(&bindGroupLayoutDescriptor);
@@ -41,6 +44,13 @@ bool Raytracer::createPipeline() {
     lightBufferDescriptor.usage =
         wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
     lightBuffer = device.CreateBuffer(&lightBufferDescriptor);
+
+    textureBufferCapacity = 256;
+    wgpu::BufferDescriptor textureBufferDescriptor{};
+    textureBufferDescriptor.size = textureBufferCapacity;
+    textureBufferDescriptor.usage =
+        wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
+    textureBuffer = device.CreateBuffer(&textureBufferDescriptor);
 
     wgpu::BufferDescriptor cameraBufferDescriptor{};
     cameraBufferDescriptor.size = sizeof(GpuCameraData);
@@ -87,7 +97,7 @@ bool Raytracer::createPipeline() {
 }
 
 void Raytracer::updateBindGroup() {
-    wgpu::BindGroupEntry entries[3]{};
+    wgpu::BindGroupEntry entries[4]{};
     entries[0].binding = 0;
     entries[0].buffer = triangleBuffer;
     entries[0].offset = 0;
@@ -100,15 +110,23 @@ void Raytracer::updateBindGroup() {
     entries[2].buffer = cameraBuffer;
     entries[2].offset = 0;
     entries[2].size = sizeof(GpuCameraData);
+    entries[3].binding = 3;
+    entries[3].buffer = textureBuffer;
+    entries[3].offset = 0;
+    entries[3].size = textureBufferCapacity;
 
     wgpu::BindGroupDescriptor descriptor{};
     descriptor.layout = bindGroupLayout;
-    descriptor.entryCount = 3;
+    descriptor.entryCount = 4;
     descriptor.entries = entries;
     bindGroup = device.CreateBindGroup(&descriptor);
 }
 
-void Raytracer::ensureRayBuffers(uint64_t triangleBytes, uint64_t lightBytes) {
+void Raytracer::ensureRayBuffers(
+    uint64_t triangleBytes,
+    uint64_t lightBytes,
+    uint64_t textureBytes
+) {
     bool buffersChanged = false;
 
     if (triangleBytes > triangleBufferCapacity) {
@@ -141,6 +159,21 @@ void Raytracer::ensureRayBuffers(uint64_t triangleBytes, uint64_t lightBytes) {
         buffersChanged = true;
     }
 
+    if (textureBytes > textureBufferCapacity) {
+        uint64_t capacity = textureBufferCapacity;
+        while (capacity < textureBytes) {
+            capacity *= 2;
+        }
+
+        wgpu::BufferDescriptor descriptor{};
+        descriptor.size = capacity;
+        descriptor.usage =
+            wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
+        textureBuffer = device.CreateBuffer(&descriptor);
+        textureBufferCapacity = capacity;
+        buffersChanged = true;
+    }
+
     if (buffersChanged) {
         updateBindGroup();
     }
@@ -153,9 +186,37 @@ void Raytracer::draw(const Scene &scene, const Camera &camera) {
 
     std::vector<GpuRayTriangle> triangles;
     std::vector<GpuLightSample> lights;
+    std::vector<uint32_t> texturePixels;
 
     for (const auto& model : scene.models) {
         const Material& material = model.material;
+        uint32_t textureInfo[4]{};
+        uint32_t normalMapInfo[4]{};
+        const auto appendTexture = [&texturePixels](
+            const TextureMap& texture,
+            uint32_t info[4]
+        ) {
+            if (
+                texture.name.empty() ||
+                texture.width == 0 ||
+                texture.height == 0 ||
+                texture.pixels.empty()
+            ) {
+                return;
+            }
+
+            info[0] = static_cast<uint32_t>(texturePixels.size());
+            info[1] = static_cast<uint32_t>(texture.width);
+            info[2] = static_cast<uint32_t>(texture.height);
+            info[3] = 1;
+            texturePixels.insert(
+                texturePixels.end(),
+                texture.pixels.begin(),
+                texture.pixels.end()
+            );
+        };
+        appendTexture(material.texture, textureInfo);
+        appendTexture(material.normalMap, normalMapInfo);
 
         for (const auto& triangle : model.triangles) {
             GpuRayTriangle gpu{};
@@ -166,6 +227,12 @@ void Raytracer::draw(const Scene &scene, const Camera &camera) {
             writeVec4(gpu.n1, triangle[1].normal);
             writeVec4(gpu.n2, triangle[2].normal);
             writeVec4(gpu.faceNormal, triangle.normal);
+            gpu.uv0[0] = triangle[0].texturePoint.x;
+            gpu.uv0[1] = triangle[0].texturePoint.y;
+            gpu.uv1[0] = triangle[1].texturePoint.x;
+            gpu.uv1[1] = triangle[1].texturePoint.y;
+            gpu.uv2[0] = triangle[2].texturePoint.x;
+            gpu.uv2[1] = triangle[2].texturePoint.y;
             writeVec4(gpu.diffuse, material.diffuse);
             writeVec4(gpu.specular, material.specular);
 
@@ -173,6 +240,20 @@ void Raytracer::draw(const Scene &scene, const Camera &camera) {
             gpu.params[1] = material.shininess;
             gpu.params[2] = model.sMode == FLAT ? 0.0f : 1.0f;
             gpu.params[3] = material.emissive ? 1.0f : 0.0f;
+            gpu.optical[0] = material.reflectivity;
+            gpu.optical[1] = material.transparency;
+            gpu.optical[2] = material.metalness;
+            gpu.optical[3] = material.refractiveIndex;
+            std::copy(
+                std::begin(textureInfo),
+                std::end(textureInfo),
+                std::begin(gpu.textureInfo)
+            );
+            std::copy(
+                std::begin(normalMapInfo),
+                std::end(normalMapInfo),
+                std::begin(gpu.normalMapInfo)
+            );
             triangles.push_back(gpu);
         }
     }
@@ -201,7 +282,8 @@ void Raytracer::draw(const Scene &scene, const Camera &camera) {
 
     const uint64_t triangleBytes = triangles.size() * sizeof(GpuRayTriangle);
     const uint64_t lightBytes = lights.size() * sizeof(GpuLightSample);
-    ensureRayBuffers(triangleBytes, lightBytes);
+    const uint64_t textureBytes = texturePixels.size() * sizeof(uint32_t);
+    ensureRayBuffers(triangleBytes, lightBytes, textureBytes);
 
     wgpu::Queue queue = device.GetQueue();
     if (!triangles.empty()) {
@@ -214,6 +296,9 @@ void Raytracer::draw(const Scene &scene, const Camera &camera) {
     }
     if (!lights.empty()) {
         queue.WriteBuffer(lightBuffer, 0, lights.data(), lightBytes);
+    }
+    if (!texturePixels.empty()) {
+        queue.WriteBuffer(textureBuffer, 0, texturePixels.data(), textureBytes);
     }
 
     GpuCameraData gpuCamera{};
